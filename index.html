@@ -42,6 +42,8 @@
   .legend svg { overflow: visible; }
   .dash { display: inline-block; width: 18px; border-top: 2px dashed; vertical-align: middle; }
   #timeBtns { display: flex; flex-direction: column; gap: 6px; }
+  #timeBtns > .row { align-items: flex-end; }
+  #playCol { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 12px; }
   #timeBtns .row { gap: 6px; flex-wrap: nowrap; }
   #search { width: 100%; }
   #histBox summary { font-size: 11px; color: var(--muted); cursor: pointer; margin: 0 8px; }
@@ -117,7 +119,10 @@
   <div class="row">
     <div id="timeBtns"><div class="row">
     <button id="back" data-tip="Step back: return to the previous step, or jump back one era-width.">◀ Step</button>
-    <button id="play" data-tip="Play through history from the current year.">▶ Play</button>
+    <span id="playCol">
+      <label data-tip="Reverse time: show milestones from the current year onward, so playing or stepping back adds older milestones."><input type="checkbox" id="reverse"> Reverse</label>
+      <button id="play" data-tip="Play through history from the current year.">▶ Play</button>
+    </span>
     <button id="fwd" data-tip="Step forward to the next batch of milestones. The list below shows everything new since the last step.">Step ▶</button>
     </div>
     <input type="search" id="search" list="names" placeholder="Search milestones…" data-tip="Type a milestone or group name, then press Enter.">
@@ -148,7 +153,7 @@
     </span>
     <span class="grp"><b>Era:</b>
     <label data-tip="Automatically open groups that have milestones in the current era, and close the rest."><input type="checkbox" id="auto" checked> Auto-expand</label>
-    <label data-tip="Hide milestones older than the current era."><input type="checkbox" id="hideOld"> Hide older</label>
+    <label data-tip="Hide milestones outside the current era."><input type="checkbox" id="hideOld"> Hide older</label>
     <label data-tip="How far back the current era reaches. Also the longest a Step can be.">Width
       <select id="window"><option value="30">Narrow</option><option value="60" selected>Medium</option><option value="120">Wide</option></select>
     </label>
@@ -236,6 +241,7 @@ const domainOrder = Object.keys(COLORS);
   if (n.group) n.year = Math.min(...n.kids.map(k => k.year));
   n.kids.sort(depth === 0 ? (a, b) => domainOrder.indexOf(a.id) - domainOrder.indexOf(b.id) : (a, b) => a.year - b.year);
   n.leaves = n.group ? n.kids.flatMap(k => k.group ? k.leaves : [k]) : [];
+  if (n.group) n.last = Math.max(...n.leaves.map(l => l.year));
   n.s = toSlider(n.year);
 })(root, 0, null, 'invention');
 const domains = root.kids;
@@ -270,8 +276,11 @@ const color = n => n.depth === 0 ? '#ffffff' : COLORS[n.domain];
 const ancestors = n => { const a = []; for (let m = byId.get(n.parent); m; m = byId.get(m.parent)) a.push(m); return a; };
 const linked = n => [...(n.from || []), ...n.ledTo, ...(n.explains || []), ...n.explainedBy].map(id => byId.get(id));
 
-const recent = l => l.year <= cur && l.s >= curS - +$('window').value;
-const fresh = l => stepFrom !== null && l.year > stepFrom && l.year <= cur;
+const inv = () => $('reverse').checked;
+const reached = y => inv() ? y >= cur : y <= cur;
+const seen = n => reached(n.group && inv() ? n.last : n.year);
+const recent = l => reached(l.year) && (inv() ? l.s <= curS + +$('window').value : l.s >= curS - +$('window').value);
+const fresh = l => stepFrom !== null && (inv() ? l.year < stepFrom && l.year >= cur : l.year > stepFrom && l.year <= cur);
 const hasRecent = n => n.leaves.some(recent);
 function isOpen(n) {
   if (n.depth === 0) return true;
@@ -280,12 +289,12 @@ function isOpen(n) {
   return n.depth === 1 || ($('auto').checked && hasRecent(n));
 }
 function shownByTime(n) {
-  if (n.year > cur) return false;
+  if (!seen(n)) return false;
   if (!$('hideOld').checked || n.depth === 1 || n === selected || selAnc.has(n)) return true;
   return n.group ? hasRecent(n) : recent(n);
 }
 const vis = n => isOpen(n) ? n.kids.filter(shownByTime) : [];
-const hiddenCount = n => n.leaves.filter(l => l.year <= cur && (!$('hideOld').checked || recent(l))).length;
+const hiddenCount = n => n.leaves.filter(l => reached(l.year) && (!$('hideOld').checked || recent(l))).length;
 
 // Shapes encode kind
 function symbol(kind, r) {
@@ -371,9 +380,9 @@ function renderHist() {
       bars += `<rect x="${s0 + 1}" y="${y}" width="${W - 2}" height="${h}" fill="${COLORS[d]}"/>`;
       tipH += `<div class="l"><span class="sw" style="background:${COLORS[d]}"></span> ${esc(byId.get(d).name)}: ${b[d]}</div>`;
     }
-    tipH += '<div class="h">Click to jump to the end of this period</div>';
-    const cls = s0 > curS ? 'future' : curS < s0 + W ? 'cur' : '';
-    return `<g class="${cls}" data-s="${s0 + W}" data-html="${esc(tipH)}"><rect class="hit" x="${s0}" y="0" width="${W}" height="${H}"/>${bars}</g>`;
+    tipH += `<div class="h">Click to jump to the ${inv() ? 'start' : 'end'} of this period</div>`;
+    const cls = (inv() ? s0 + W <= curS : s0 > curS) ? 'future' : s0 <= curS && curS < s0 + W ? 'cur' : '';
+    return `<g class="${cls}" data-s="${inv() ? s0 : s0 + W}" data-html="${esc(tipH)}"><rect class="hit" x="${s0}" y="0" width="${W}" height="${H}"/>${bars}</g>`;
   }).join('') + '</svg>';
 }
 
@@ -470,7 +479,7 @@ function drawXlinks(layer, posOf, selShown, curve) {
   for (const [ids, stroke, label] of kinds) {
     for (const id of ids) {
       const m = byId.get(id);
-      if (m.year > cur) continue;
+      if (!reached(m.year)) continue;
       const p = posOf(id);
       if (!p) continue;
       svgEl('path', { class: 'xlink', stroke, d: curve(x0, y0, p[0], p[1]), 'data-tip': label(m) }, layer);
@@ -483,7 +492,7 @@ const mapDots = $('mapDots');
 $('land').setAttribute('d', LAND);
 let mapShown = new Set(), mapS = 1;
 const placeDot = (g, m) => g.setAttribute('transform', `translate(${m.mx},${m.my}) scale(${mapS})`);
-const onMap = m => m.where && m.year <= cur && allowed.has(m.domain) && (!$('hideOld').checked || recent(m) || m === selected);
+const onMap = m => m.where && reached(m.year) && allowed.has(m.domain) && (!$('hideOld').checked || recent(m) || m === selected);
 function renderMap() {
   mapDots.replaceChildren();
   const next = new Set();
@@ -506,7 +515,7 @@ function renderMap() {
 function updateHeader() {
   $('year').textContent = fmtYear(cur);
   $('era').textContent = eraOf(cur).name;
-  $('count').textContent = `${milestones.filter(m => m.year <= cur).length} of ${milestones.length} milestones`;
+  $('count').textContent = `${milestones.filter(m => reached(m.year)).length} of ${milestones.length} milestones`;
   const box = $('latest');
   box.replaceChildren();
   let list;
@@ -536,10 +545,13 @@ function setYear(y, s = toSlider(y), keepSteps = false) {
 // A step covers the next STEP_BATCH milestones, or one era-width if that holds fewer.
 const STEP_BATCH = 8;
 function stepForward() {
-  const ahead = milestones.filter(m => m.year > cur);
-  if (!ahead.length && cur >= END) return;
-  const byWidth = toYear(Math.min(1000, curS + +$('window').value));
-  const y = !ahead.length ? END : Math.max(ahead[0].year, Math.min(ahead[Math.min(STEP_BATCH, ahead.length) - 1].year, byWidth));
+  const d = inv() ? -1 : 1, edge = inv() ? START : END;
+  const ahead = milestones.filter(m => (m.year - cur) * d > 0);
+  if (inv()) ahead.reverse();
+  if (!ahead.length && cur === edge) return;
+  const byWidth = toYear(Math.max(0, Math.min(1000, curS + d * +$('window').value)));
+  const near = inv() ? Math.min : Math.max, far = inv() ? Math.max : Math.min;
+  const y = !ahead.length ? edge : near(ahead[0].year, far(ahead[Math.min(STEP_BATCH, ahead.length) - 1].year, byWidth));
   stepStack.push([cur, curS]);
   stepFrom = cur;
   setYear(y, toSlider(y), true);
@@ -550,7 +562,7 @@ function stepBack() {
     stepFrom = stepStack.length ? stepStack[stepStack.length - 1][0] : null;
     setYear(prev[0], prev[1], true);
   } else {
-    const s = Math.max(0, curS - +$('window').value);
+    const s = Math.max(0, Math.min(1000, curS + (inv() ? 1 : -1) * +$('window').value));
     setYear(toYear(s), s);
   }
 }
@@ -565,7 +577,7 @@ function select(n, fromGraph) {
     if (n.domain && !allowed.has(n.domain)) { allowed.add(n.domain); $(`dom_${n.domain}`).checked = true; }
   }
   selected = n;
-  if (n.year > cur) setYear(n.year); else render();
+  if (!seen(n)) setYear(n.year); else render();
   showPanel(n);
   $('panel').classList.add('pinned');
 }
@@ -601,7 +613,7 @@ function showPanel(n) {
     htmlEl('h4', title, rel);
     for (const m of list) {
       const b = htmlEl('button', `${m.name} · ${fmtYear(m.year)}`, rel);
-      b.className = 'chip' + (m.year > cur ? ' future' : '');
+      b.className = 'chip' + (reached(m.year) ? '' : ' future');
       b.style.borderColor = color(m);
       b.dataset.id = m.id;
       b.onclick = () => select(m, false);
@@ -621,10 +633,10 @@ function tipHTML(n) {
   const c = color(n);
   let h = `<div class="t" style="color:${c}">${esc(n.name)}</div>`;
   if (n.group) {
-    const seen = n.leaves.filter(l => l.year <= cur).length;
-    h += `<div class="m">Since ${fmtYear(n.year)} · ${seen} of ${n.leaves.length} milestones so far</div>`;
+    const count = n.leaves.filter(l => reached(l.year)).length;
+    h += `<div class="m">Since ${fmtYear(n.year)} · ${count} of ${n.leaves.length} milestones so far</div>`;
     if (n.desc) h += `<div class="d">${esc(n.desc)}</div>`;
-    const kids = n.kids.filter(k => k.year <= cur).map(k => k.name);
+    const kids = n.kids.filter(seen).map(k => k.name);
     if (kids.length) h += `<div class="l">${n.depth === 0 ? 'Domains' : 'Contains'}: ${esc(kids.slice(0, 12).join(', '))}${kids.length > 12 ? '…' : ''}</div>`;
     if (n.depth > 0) h += `<div class="h">Click to ${isOpen(n) ? 'collapse' : 'expand'} · shift+click to pin details</div>`;
     return h;
@@ -637,7 +649,7 @@ function tipHTML(n) {
   for (const id of n.explains || []) { const m = byId.get(id); h += `<div class="l">Explains ${esc(m.name)}, used ${fmtSpan(n.year - m.year)} earlier</div>`; }
   for (const id of n.explainedBy) { const m = byId.get(id); h += `<div class="l">Explained by ${esc(m.name)}, ${fmtSpan(m.year - n.year)} later</div>`; }
   if (chain(n).size) h += `<div class="l">Stands on ${chain(n).size} earlier milestones in total</div>`;
-  if (n.year > cur) h += `<div class="h">Not yet reached at ${fmtYear(cur)}</div>`;
+  if (!reached(n.year)) h += `<div class="h">${inv() ? 'Already passed' : 'Not yet reached'} at ${fmtYear(cur)}</div>`;
   h += `<div class="h">Click for details and links</div>`;
   return h;
 }
@@ -734,19 +746,29 @@ function setMode(m) {
 const slider = $('slider');
 slider.addEventListener('input', () => setYear(toYear(+slider.value), +slider.value));
 let timer = null;
-const stop = () => { clearInterval(timer); timer = null; $('play').textContent = '▶ Play'; };
+const dir = () => $('reverse').checked ? -1 : 1;
+const playLabel = () => $('play').textContent = timer ? '❚❚ Pause' : dir() > 0 ? '▶ Play' : '◀ Play';
+const stop = () => { clearInterval(timer); timer = null; playLabel(); };
 $('play').onclick = () => {
   if (timer) return stop();
-  if (+slider.value >= 1000) setYear(START, 0);
-  $('play').textContent = '❚❚ Pause';
+  const end = dir() > 0 ? 1000 : 0;
+  if (+slider.value === end) setYear(toYear(1000 - end), 1000 - end);
   timer = setInterval(() => {
-    const s = Math.min(1000, +slider.value + 2);
+    const s = Math.max(0, Math.min(1000, +slider.value + 2 * dir()));
     setYear(toYear(s), s);
-    if (s >= 1000) stop();
+    if (s === 0 || s === 1000) stop();
   }, 60);
+  playLabel();
 };
-$('fwd').onclick = () => { stop(); stepForward(); };
-$('back').onclick = () => { stop(); stepBack(); };
+$('fwd').onclick = () => { stop(); inv() ? stepBack() : stepForward(); };
+$('back').onclick = () => { stop(); inv() ? stepForward() : stepBack(); };
+const stepTips = [$('back').dataset.tip, $('fwd').dataset.tip];
+$('reverse').onchange = () => {
+  playLabel();
+  $('back').dataset.tip = inv() ? 'Step back to the previous batch of milestones. The list below shows everything new since the last step.' : stepTips[0];
+  $('fwd').dataset.tip = inv() ? 'Step forward: return to the previous step, or jump forward one era-width.' : stepTips[1];
+  setYear(cur, curS);
+};
 $('expandAll').onclick = () => { for (const n of byId.values()) if (n.group && n.depth > 0) manual.set(n.id, true); render(); };
 $('collapseAll').onclick = () => { for (const n of byId.values()) if (n.group && n.depth > 0) manual.set(n.id, false); render(); };
 $('resetView').onclick = resetView;
