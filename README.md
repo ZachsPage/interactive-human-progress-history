@@ -10,10 +10,20 @@ An llm generated, interactive, offline map of human progress:
 
 Simply open `index.html` in a browser. No server, build step or internet connection needed (except for clicking Wikipedia links).
 
+Generating narration audio needs the local server (requires [uv](https://docs.astral.sh/uv/) and `ffmpeg`):
+
+```
+uv run serve.py
+```
+
+Then open http://localhost:8000, or keep using `index.html` directly: it reaches the server either way. The first run downloads the Piper voice `en_US-libritts_r-medium` (~75 MB, ~900 speakers) into `voices/`.
+
 ## Using it
 
 - **Slider / Play** — move through time. The slider is non-linear so recent centuries get more room. Colored bands mark eras.
-- **Step ◀ ▶** — jump to the next batch of milestones (8, or one era-width), and finally to today. The header lists everything new since the last step.
+- **Reverse** (above Play) — flips time: only milestones from the current year onward are shown, and Play and Step run backward, so going back adds older milestones instead of removing newer ones.
+- **Step ◀ ▶** — jump to the next batch of milestones (8, or one era-width), and finally to today. The header lists everything new since the last step. With Reverse on, ◀ Step takes the next batch and Step ▶ undoes it.
+- **Narrate** (above Play) — turns Play into a spoken walk from the last clicked node. See [Narration](#narration).
 - **Milestones over time** — bar chart under the slider (open by default), stacked by domain. Click a bar to jump there.
 - **Web / Map** — radial tree of domains → groups → milestones, or dots placed by region.
 - **Details: Hover / Window** — in Hover mode (default), hovering a node shows a tooltip card and the details window only opens when something is pinned. In Window mode the details window stays open and follows hover.
@@ -26,6 +36,17 @@ Simply open `index.html` in a browser. No server, build step or internet connect
 Shapes show the kind of milestone: circle = invention, diamond = discovery, square = institution / idea, triangle = event.
 
 Dashed links on the selected node: amber = built on, blue = led to, green = explains (a discovery that finally explained something people had already used for a long time, e.g. combustion explaining fire).
+
+## Narration
+
+Check **Narrate**, click a group or milestone, then press Play.
+
+- **Generate** creates the audio if it doesn't exist yet, then plays it automatically. **Shift + click** regenerates it with fresh wording and the next narrator.
+- The walk follows the Reverse checkbox: oldest to newest, or newest to oldest. A group is narrated in full; a milestone starts there and covers the rest of its group. Then the walk goes back up ("Back to Energy. Steam & fossil fuels…") through the rest of the domain.
+- The slider follows the voice, jumping to each milestone as it's spoken. Only the branch being narrated stays expanded.
+- While audio plays, clicks don't change the narration. While paused, clicking a node that's part of the walk jumps there; clicking any other node makes it the new target.
+- Audio is saved as `audio/human_walkthrough_{node id}_{forward|reverse}.mp3`, plus a `.js` file with the timing of each milestone. Existing files play without the server.
+- Narrators cycle through the speaker ids in `SPEAKERS` in `serve.py`; the tooltip shows which one was used. To audition other speakers, run `uv run samples.py [ids…]`, which renders one sentence per speaker into `audio/samples/`.
 
 ## Caveats
 
@@ -42,6 +63,10 @@ Land outlines: [Natural Earth](https://www.naturalearthdata.com/) (public domain
 - `index.html` — the viewer (layout, styles and all logic)
 - `data.js` — `REGIONS` and `NODES`, the content
 - `world.js` — `LAND`, Natural Earth 1:110m land outlines as one SVG path
+- `serve.py` — local server that also turns narration text into mp3 (Piper + ffmpeg)
+- `samples.py` — renders voice samples for choosing narrators
+- `pyproject.toml`, `uv.lock` — Python dependencies (`piper-tts`)
+- `audio/`, `voices/` — generated audio and downloaded voice (not committed)
 - `demo.gif` — the demo above
 
 ## Data format

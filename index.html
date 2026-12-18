@@ -44,6 +44,7 @@
   #timeBtns { display: flex; flex-direction: column; gap: 6px; }
   #timeBtns > .row { align-items: flex-end; }
   #playCol { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 12px; }
+  #playOpts { display: flex; flex-direction: column; align-items: flex-start; }
   #timeBtns .row { gap: 6px; flex-wrap: nowrap; }
   #search { width: 100%; }
   #histBox summary { font-size: 11px; color: var(--muted); cursor: pointer; margin: 0 8px; }
@@ -120,7 +121,10 @@
     <div id="timeBtns"><div class="row">
     <button id="back" data-tip="Step back: return to the previous step, or jump back one era-width.">◀ Step</button>
     <span id="playCol">
-      <label data-tip="Reverse time: show milestones from the current year onward, so playing or stepping back adds older milestones."><input type="checkbox" id="reverse"> Reverse</label>
+      <span id="playOpts">
+        <label data-tip="Play narrates from the last clicked node, and only the narrated part of the tree stays expanded."><input type="checkbox" id="narrOn"> Narrate</label>
+        <label data-tip="Reverse time: show milestones from the current year onward, so playing or stepping back adds older milestones."><input type="checkbox" id="reverse"> Reverse</label>
+      </span>
       <button id="play" data-tip="Play through history from the current year.">▶ Play</button>
     </span>
     <button id="fwd" data-tip="Step forward to the next batch of milestones. The list below shows everything new since the last step.">Step ▶</button>
@@ -274,6 +278,7 @@ const manual = new Map();
 const allowed = new Set(domains.map(d => d.id));
 const color = n => n.depth === 0 ? '#ffffff' : COLORS[n.domain];
 const ancestors = n => { const a = []; for (let m = byId.get(n.parent); m; m = byId.get(m.parent)) a.push(m); return a; };
+const within = (n, t) => { for (let m = n; m; m = byId.get(m.parent)) if (m === t) return true; return false; };
 const linked = n => [...(n.from || []), ...n.ledTo, ...(n.explains || []), ...n.explainedBy].map(id => byId.get(id));
 
 const inv = () => $('reverse').checked;
@@ -285,6 +290,8 @@ const hasRecent = n => n.leaves.some(recent);
 function isOpen(n) {
   if (n.depth === 0) return true;
   if (!allowed.has(n.domain)) return false;
+  const focus = narrOn() && (narrFocus || narrTarget);
+  if (focus) return within(n, focus) || within(focus, n);
   if (manual.has(n.id)) return manual.get(n.id);
   return n.depth === 1 || ($('auto').checked && hasRecent(n));
 }
@@ -357,6 +364,7 @@ function render() {
   renderMap();
   updateHeader();
   renderHist();
+  refreshNarrate();
 }
 
 // Each bar covers an equal stretch of the slider, so it lines up with the timeline above.
@@ -568,6 +576,7 @@ function stepBack() {
 }
 
 function select(n, fromGraph) {
+  if (!(narrOn() && !audio.paused) && !narrSeek(n)) narrTarget = n;
   if (fromGraph && n.group && n.depth > 0) {
     if (allowed.has(n.domain)) { manual.set(n.id, !isOpen(n)); render(); }
     return;
@@ -747,10 +756,20 @@ const slider = $('slider');
 slider.addEventListener('input', () => setYear(toYear(+slider.value), +slider.value));
 let timer = null;
 const dir = () => $('reverse').checked ? -1 : 1;
-const playLabel = () => $('play').textContent = timer ? '❚❚ Pause' : dir() > 0 ? '▶ Play' : '◀ Play';
+const narrOn = () => $('narrOn').checked;
+function playLabel() {
+  const b = $('play'), arrow = dir() > 0 ? '▶' : '◀';
+  b.disabled = narrOn() && (!narr || narr.state === 'busy');
+  if (!narrOn()) {
+    b.textContent = timer ? '❚❚ Pause' : `${arrow} Play`;
+    b.dataset.tip = 'Play through history from the current year.';
+    return;
+  }
+  b.textContent = !narr ? '🔊 Click a node' : narr.state === 'busy' ? '⏳ Generating…' : narr.state === 'generate' ? '🔊 Generate' : audio.paused ? `${arrow} Narrate` : '❚❚ Pause';
+  b.dataset.tip = !narr ? 'Click a group or milestone to narrate it.' : `Narrate ${narr.d.name}, ${dir() < 0 ? 'newest to oldest' : 'oldest to newest'}, then the rest of its domain.${narr.speaker != null ? ` Narrator #${narr.speaker}.` : ''} Shift+click to regenerate.`;
+}
 const stop = () => { clearInterval(timer); timer = null; playLabel(); };
-$('play').onclick = () => {
-  if (timer) return stop();
+function playTimeline() {
   const end = dir() > 0 ? 1000 : 0;
   if (+slider.value === end) setYear(toYear(1000 - end), 1000 - end);
   timer = setInterval(() => {
@@ -759,7 +778,144 @@ $('play').onclick = () => {
     if (s === 0 || s === 1000) stop();
   }, 60);
   playLabel();
+}
+$('play').onclick = e => narrOn() ? playNarration(e.shiftKey) : timer ? stop() : playTimeline();
+$('narrOn').onchange = () => { stop(); audio.pause(); render(); };
+const audio = new Audio();
+let narr = null, narrTarget = null, narrFocus = null;
+const pick = a => { let x; do x = a[Math.floor(Math.random() * a.length)]; while (x === a.last && a.length > 1); return a.last = x; };
+function narration(node, back) {
+  const leads = back
+    ? [g => `${g} earlier`, g => `Go back ${g}`, g => `${g} before that`, g => `Rewind ${g}`]
+    : [g => `${g} later`, g => `${g} on`, g => `Fast forward ${g}`, g => `Then, ${g} after that`];
+  const forms = [m => `${fmtYear(m.year)}: ${m.name}.`, m => `${m.name}, in ${fmtYear(m.year)}.`];
+  const nexts = [k => `Next, ${k}.`, k => `Now, ${k}.`, k => `On to ${k}.`];
+  const inOrder = n => {
+    const list = (n.group ? [...n.leaves] : [n]).sort((a, b) => a.year - b.year);
+    return back ? list.reverse() : list;
+  };
+  const walkList = list => {
+    list.forEach((m, i) => {
+      const g = i && Math.abs(m.year - list[i - 1].year);
+      let lead = !i ? '' : g === 0 ? 'That same year, ' : pick(leads)(g === 1 ? 'one year' : `${g.toLocaleString()} years`) + ', ';
+      lead = lead && lead[0].toUpperCase() + lead.slice(1);
+      segs.push({ id: m.id, text: `${lead}${pick(forms)(m)} ${m.desc}` });
+    });
+  };
+  const walk = n => walkList(inOrder(n));
+  let segs, start = node;
+  if (node.group) {
+    segs = [{ id: null, text: `${node.name}, ${back ? 'walking back from today' : 'from the beginning'}.` }];
+    walk(node);
+  } else {
+    start = byId.get(node.parent);
+    const list = inOrder(start), i = list.indexOf(node);
+    segs = [{ id: null, text: `${start.name}, starting at ${node.name}.` }];
+    walkList(list.slice(i));
+    if (i) { segs.push({ id: start.id, text: `Back to ${start.name}.` }); walkList(list.slice(0, i)); }
+  }
+  for (let c = start; c.depth > 1; c = byId.get(c.parent)) {
+    const p = byId.get(c.parent), rest = p.kids.filter(k => k !== c);
+    if (back) rest.reverse();
+    rest.forEach((k, i) => {
+      if (!i) segs.push({ id: k.group ? k.id : p.id, text: `Back to ${p.name}.${k.group ? ` ${k.name}.` : ''}` });
+      else if (k.group) segs.push({ id: k.id, text: pick(nexts)(k.name) });
+      walk(k);
+    });
+  }
+  segs.push({ id: null, text: back ? 'And that is where it all began.' : 'And that brings us to today.' });
+  return segs;
+}
+function refreshNarrate() {
+  const d = narrTarget, dir = inv() ? 'reverse' : 'forward';
+  const name = d && `human_walkthrough_${d.id}_${dir}`;
+  if (name === (narr?.name ?? null)) return;
+  audio.pause();
+  narr = d && { d, dir, name, state: 'generate', cues: null, at: -1 };
+  narrFocus = null;
+  if (d) loadNarration();
+  playLabel();
+}
+function loadNarration() {
+  const t = Date.now();
+  audio.src = `audio/${narr.name}.mp3?t=${t}`;
+  $('narrCues')?.remove();
+  const n = narr;
+  document.head.append(Object.assign(document.createElement('script'), { id: 'narrCues', src: `audio/${n.name}.js?t=${t}`,
+    onerror: () => { if (narr === n) { n.state = 'generate'; playLabel(); } } }));
+}
+function narrReady() {
+  if (!narr?.cues || audio.readyState < 1) return;
+  narr.state = 'play';
+  if (narr.autoplay) { narr.autoplay = false; audio.play().catch(() => {}); }
+  playLabel();
+}
+window.narrationCues = (name, cues, speaker) => { if (narr?.name === name) { narr.cues = cues; narr.speaker = speaker; narrReady(); } };
+audio.ontimeupdate = () => {
+  if (!narr?.cues) return;
+  let i = narr.cues.length - 1;
+  while (i > 0 && narr.cues[i][0] > audio.currentTime) i--;
+  if (i === narr.at) return;
+  narr.at = i;
+  let j = i;
+  while (j > 0 && !byId.get(narr.cues[j][1])?.group) j--;
+  narrFocus = j ? byId.get(narr.cues[j][1]) : null;
+  const n = byId.get(narr.cues[i][1]);
+  if (n && !n.group) {
+    const follow = selected && !selected.group;
+    if (follow) { selected = n; showPanel(n); }
+    setYear(n.year);
+    if (follow) rotateTo(n.id);
+  }
+  else if (n || i === 0) {
+    const next = narr.cues.slice(i + 1).map(c => byId.get(c[1])).find(m => m && !m.group);
+    if (next) setYear(next.year);
+  }
 };
+let rotAnim = 0;
+function rotateTo(id) {
+  const p = anim?.target.get(id);
+  if (!p || mode !== 'web') return;
+  const from = rot, d = ((Math.PI / 2 - p.a - rot) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI, t0 = performance.now();
+  cancelAnimationFrame(rotAnim);
+  const step = now => {
+    const t = Math.min(1, (now - t0) / 600);
+    rot = from + d * (1 - (1 - t) ** 3);
+    draw();
+    if (t < 1) rotAnim = requestAnimationFrame(step);
+  };
+  rotAnim = requestAnimationFrame(step);
+}
+function narrSeek(n) {
+  if (!narrOn() || narr?.state !== 'play' || !narr.cues) return false;
+  const i = n === narr.d ? 0 : narr.cues.findIndex(([, id]) => id && within(byId.get(id), n));
+  if (i < 0) return false;
+  audio.currentTime = narr.cues[i][0];
+  narr.at = -1;
+  audio.ontimeupdate();
+  return true;
+}
+audio.onloadedmetadata = narrReady;
+audio.onerror = () => { if (narr) { narr.state = 'generate'; playLabel(); } };
+audio.onplay = stop;
+audio.onpause = audio.onended = playLabel;
+async function playNarration(regen) {
+  const n = narr;
+  if (n.state === 'play' && !regen) return audio.paused ? audio.play() : audio.pause();
+  audio.pause();
+  n.state = 'busy';
+  playLabel();
+  try {
+    const r = await fetch(location.protocol === 'file:' ? 'http://localhost:8000/narrate' : 'narrate', { method: 'POST', headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ node: n.d.id, dir: n.dir, segments: narration(n.d, n.dir === 'reverse') }) });
+    if (!r.ok) throw new Error(`server replied ${r.status}`);
+    if (narr === n) { n.autoplay = true; loadNarration(); }
+  } catch (e) {
+    n.state = 'generate';
+    playLabel();
+    alert(`Generating failed (${e.message}). Is the local server running? Start it with "uv run serve.py".`);
+  }
+}
 $('fwd').onclick = () => { stop(); inv() ? stepBack() : stepForward(); };
 $('back').onclick = () => { stop(); inv() ? stepForward() : stepBack(); };
 const stepTips = [$('back').dataset.tip, $('fwd').dataset.tip];
