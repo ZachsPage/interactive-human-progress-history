@@ -43,8 +43,14 @@
   .dash { display: inline-block; width: 18px; border-top: 2px dashed; vertical-align: middle; }
   #timeBtns { display: flex; flex-direction: column; gap: 6px; }
   #timeBtns > .row { align-items: flex-end; }
-  #playCol { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 12px; }
-  #playOpts { display: flex; flex-direction: column; align-items: flex-start; }
+  #toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  #toggles label { position: relative; text-align: center; background: #262b35; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+  #toggles label:hover { background: #303643; }
+  #toggles label:has(:checked) { background: #3a4252; border-color: #56607a; }
+  #toggles label:has(:focus-visible) { outline: 2px solid #56607a; }
+  #toggles input { position: absolute; opacity: 0; pointer-events: none; }
+  #toggles input + span::after { content: 'Off'; color: var(--muted); }
+  #toggles input:checked + span::after { content: 'On'; color: var(--text); }
   #timeBtns .row { gap: 6px; flex-wrap: nowrap; }
   #search { width: 100%; }
   #histBox summary { font-size: 11px; color: var(--muted); cursor: pointer; margin: 0 8px; }
@@ -99,6 +105,8 @@
   .node.old { opacity: .45; }
   .node.fresh .sym { filter: drop-shadow(0 0 4px #fff); }
   .node.sel .sym { stroke: #fff !important; stroke-width: 2.5; }
+  .node.sel { opacity: 1; }
+  .node.sel text { fill: #fff; font-weight: 700; }
   .mapdot text { font-size: 7px; stroke-width: 2px; }
   .mapdot .sym { stroke-width: .8; }
   #land { fill: #1c2029; stroke: #2c3240; stroke-width: .6; }
@@ -118,15 +126,14 @@
 <body>
 <header id="top">
   <div class="row">
-    <div id="timeBtns"><div class="row">
+    <div id="timeBtns">
+    <div id="toggles">
+      <label data-tip="Play narrates from the last clicked node, and only the narrated part of the tree stays expanded."><input type="checkbox" id="narrOn">Narrate: <span></span></label>
+      <label data-tip="Reverse time: show milestones from the current year onward, so playing or stepping back adds older milestones."><input type="checkbox" id="reverse">Reverse: <span></span></label>
+    </div>
+    <div class="row">
     <button id="back" data-tip="Step back: return to the previous step, or jump back one era-width.">◀ Step</button>
-    <span id="playCol">
-      <span id="playOpts">
-        <label data-tip="Play narrates from the last clicked node, and only the narrated part of the tree stays expanded."><input type="checkbox" id="narrOn"> Narrate</label>
-        <label data-tip="Reverse time: show milestones from the current year onward, so playing or stepping back adds older milestones."><input type="checkbox" id="reverse"> Reverse</label>
-      </span>
-      <button id="play" data-tip="Play through history from the current year.">▶ Play</button>
-    </span>
+    <button id="play" data-tip="Play through history from the current year.">▶ Play</button>
     <button id="fwd" data-tip="Step forward to the next batch of milestones. The list below shows everything new since the last step.">Step ▶</button>
     </div>
     <input type="search" id="search" list="names" placeholder="Search milestones…" data-tip="Type a milestone or group name, then press Enter.">
@@ -156,8 +163,8 @@
     <button id="resetView" data-tip="Re-center and reset zoom and rotation.">Reset view</button>
     </span>
     <span class="grp"><b>Era:</b>
-    <label data-tip="Automatically open groups that have milestones in the current era, and close the rest."><input type="checkbox" id="auto" checked> Auto-expand</label>
-    <label data-tip="Hide milestones outside the current era."><input type="checkbox" id="hideOld"> Hide older</label>
+    <label data-tip="Automatically open groups that have milestones in the current era, and close the rest.">Auto-expand <input type="checkbox" id="auto" checked></label>
+    <label data-tip="Hide milestones outside the current era.">Hide older <input type="checkbox" id="hideOld"></label>
     <label data-tip="How far back the current era reaches. Also the longest a Step can be.">Width
       <select id="window"><option value="30">Narrow</option><option value="60" selected>Medium</option><option value="120">Wide</option></select>
     </label>
@@ -271,7 +278,7 @@ for (const m of milestones) {
 }
 
 // State
-let cur = START, curS = 0, selected = null, selAnc = new Set(), mode = 'web';
+let cur = START, curS = 0, selected = null, showLinks = false, selAnc = new Set(), mode = 'web';
 let stepFrom = null;
 const stepStack = [];
 const manual = new Map();
@@ -291,8 +298,9 @@ function isOpen(n) {
   if (n.depth === 0) return true;
   if (!allowed.has(n.domain)) return false;
   const focus = narrOn() && (narrFocus || narrTarget);
-  if (focus) return within(n, focus) || within(focus, n);
+  if (focus && within(focus, n)) return true;
   if (manual.has(n.id)) return manual.get(n.id);
+  if (focus) return within(n, focus);
   return n.depth === 1 || ($('auto').checked && hasRecent(n));
 }
 function shownByTime(n) {
@@ -403,7 +411,7 @@ function renderWeb() {
     start.set(id, m ? shown.get(m.id) : target.get(id));
   }
   for (const [id, e] of els) if (!target.has(id)) { e.g.remove(); e.link?.remove(); els.delete(id); }
-  const dimOn = selected && target.has(selected.id);
+  const dimOn = showLinks && selected && target.has(selected.id);
 
   for (const id of target.keys()) {
     const n = byId.get(id);
@@ -476,7 +484,7 @@ function placeLabel(n, a, t) {
 // Dashed links from the selected milestone. posOf returns null when the other end isn't drawn.
 function drawXlinks(layer, posOf, selShown, curve) {
   layer.replaceChildren();
-  if (!selected || !selShown) return;
+  if (!selected || !selShown || !showLinks) return;
   const [x0, y0] = posOf(selected.id);
   const kinds = [
     [selected.from || [], '#f2c14e', m => `${selected.name} built on ${m.name}`],
@@ -504,7 +512,7 @@ const onMap = m => m.where && reached(m.year) && allowed.has(m.domain) && (!$('h
 function renderMap() {
   mapDots.replaceChildren();
   const next = new Set();
-  const dimOn = selected && onMap(selected);
+  const dimOn = showLinks && selected && onMap(selected);
   for (const m of milestones) {
     if (!onMap(m)) continue;
     next.add(m.id);
@@ -576,9 +584,13 @@ function stepBack() {
 }
 
 function select(n, fromGraph) {
-  if (!(narrOn() && !audio.paused) && !narrSeek(n)) narrTarget = n;
+  const wasOpen = isOpen(n);
+  if (fromGraph && n.group && n.depth > 0 && wasOpen && audio.paused) {
+    if (narrTarget && within(narrTarget, n)) narrTarget = null;
+    if (narrFocus && within(narrFocus, n)) narrFocus = null;
+  } else if (!(narrOn() && !audio.paused) && !narrSeek(n)) narrTarget = n;
   if (fromGraph && n.group && n.depth > 0) {
-    if (allowed.has(n.domain)) { manual.set(n.id, !isOpen(n)); render(); }
+    if (allowed.has(n.domain)) { manual.set(n.id, !wasOpen); render(); }
     return;
   }
   if (!fromGraph) {
@@ -586,13 +598,17 @@ function select(n, fromGraph) {
     if (n.domain && !allowed.has(n.domain)) { allowed.add(n.domain); $(`dom_${n.domain}`).checked = true; }
   }
   selected = n;
+  showLinks = true;
   if (!seen(n)) setYear(n.year); else render();
   showPanel(n);
   $('panel').classList.add('pinned');
 }
 
 function deselect() {
+  if (showLinks) { showLinks = false; return render(); }
+  for (const n of byId.values()) if (n.group && n.depth > 0 && isOpen(n)) manual.set(n.id, true);
   selected = null;
+  if (audio.paused) narrTarget = null;
   $('panel').classList.remove('pinned');
   render();
 }
@@ -765,8 +781,8 @@ function playLabel() {
     b.dataset.tip = 'Play through history from the current year.';
     return;
   }
-  b.textContent = !narr ? '🔊 Click a node' : narr.state === 'busy' ? '⏳ Generating…' : narr.state === 'generate' ? '🔊 Generate' : audio.paused ? `${arrow} Narrate` : '❚❚ Pause';
-  b.dataset.tip = !narr ? 'Click a group or milestone to narrate it.' : `Narrate ${narr.d.name}, ${dir() < 0 ? 'newest to oldest' : 'oldest to newest'}, then the rest of its domain.${narr.speaker != null ? ` Narrator #${narr.speaker}.` : ''} Shift+click to regenerate.`;
+  b.textContent = narr?.state === 'busy' ? '⏳ Generating…' : narr?.state === 'play' && !audio.paused ? '❚❚ Pause 🔊' : `${arrow} Play 🔊`;
+  b.dataset.tip = !narr ? 'Click a group or milestone to narrate it.' : `${narr.state === 'generate' ? 'Generate and narrate' : 'Narrate'} ${narr.d.name}, ${dir() < 0 ? 'newest to oldest' : 'oldest to newest'}, then the rest of its domain.${narr.speaker != null ? ` Narrator #${narr.speaker}.` : ''} Shift+click to regenerate.`;
 }
 const stop = () => { clearInterval(timer); timer = null; playLabel(); };
 function playTimeline() {
@@ -784,6 +800,17 @@ $('narrOn').onchange = () => { stop(); audio.pause(); render(); };
 const audio = new Audio();
 let narr = null, narrTarget = null, narrFocus = null;
 const pick = a => { let x; do x = a[Math.floor(Math.random() * a.length)]; while (x === a.last && a.length > 1); return a.last = x; };
+const ones = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
+const tens = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const twoDigits = n => n < 20 ? ones[n] : tens[Math.floor(n / 10)] + (n % 10 ? '-' + ones[n % 10] : '');
+const sayYear = y => {
+  const h = Math.floor(y / 100), r = y % 100;
+  if (y >= 2000 && y < 2010) return 'two thousand' + (r ? ' ' + ones[r] : '');
+  return `${twoDigits(h)} ${!r ? 'hundred' : r < 10 ? 'oh ' + ones[r] : twoDigits(r)}`;
+};
+const sayYears = t => t
+  .replace(/\b(\d),?(\d{3}) BCE/g, (m, a, b) => (a + b) % 1000 ? `${sayYear(+(a + b))} BCE` : m)
+  .replace(/\b(1\d{3}|20\d{2})\b(?! BCE)/g, y => sayYear(+y));
 function narration(node, back) {
   const leads = back
     ? [g => `${g} earlier`, g => `Go back ${g}`, g => `${g} before that`, g => `Rewind ${g}`]
@@ -824,7 +851,7 @@ function narration(node, back) {
     });
   }
   segs.push({ id: null, text: back ? 'And that is where it all began.' : 'And that brings us to today.' });
-  return segs;
+  return segs.map(s => ({ ...s, text: sayYears(s.text) }));
 }
 function refreshNarrate() {
   const d = narrTarget, dir = inv() ? 'reverse' : 'forward';
@@ -926,7 +953,11 @@ $('reverse').onchange = () => {
   setYear(cur, curS);
 };
 $('expandAll').onclick = () => { for (const n of byId.values()) if (n.group && n.depth > 0) manual.set(n.id, true); render(); };
-$('collapseAll').onclick = () => { for (const n of byId.values()) if (n.group && n.depth > 0) manual.set(n.id, false); render(); };
+$('collapseAll').onclick = () => {
+  const keep = (narrOn() && (narrFocus || narrTarget)) || selected;
+  for (const n of byId.values()) if (n.group && n.depth > 0 && !(keep && (within(n, keep) || within(keep, n)))) manual.set(n.id, false);
+  render();
+};
 $('resetView').onclick = resetView;
 $('auto').onchange = () => { manual.clear(); render(); };
 $('hideOld').onchange = render;
