@@ -21,6 +21,13 @@
   .grp > b { font-size: 12.5px; color: var(--muted); margin-right: 2px; }
   .sep { width: 1px; height: 22px; background: var(--line); }
   #yearBox { min-width: 150px; }
+  #tourBtn { font-size: 12px; padding: 1px 8px; margin-bottom: 4px; }
+  #tour { position: fixed; inset: 0; z-index: 1000; }
+  #tourShade { position: absolute; inset: 0; background: rgba(0,0,0,.65); }
+  .tourRing { position: absolute; outline: 2px solid #56607a; pointer-events: none; }
+  #tourCard { position: absolute; width: 300px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; box-shadow: 0 4px 16px rgba(0,0,0,.5); transition: top .3s, left .3s; }
+  #tourCard .row { gap: 6px; margin-top: 10px; }
+  #tourCount { margin-right: auto; color: var(--muted); font-size: 12px; }
   #year { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
   #era { font-size: 12px; color: var(--muted); }
   #sliderWrap { flex: 1; min-width: 260px; position: relative; }
@@ -139,7 +146,7 @@
     <input type="search" id="search" list="names" placeholder="Search milestones…" data-tip="Type a milestone or group name, then press Enter.">
     <datalist id="names"></datalist>
     </div>
-    <div id="yearBox"><div id="year"></div><div id="era"></div></div>
+    <div id="yearBox"><button id="tourBtn" data-tip="Replay the quick tour of the main features.">Tour</button><div id="year"></div><div id="era"></div></div>
     <div id="sliderWrap">
       <div id="eras"></div>
       <input type="range" id="slider" min="0" max="1000" step="1" value="0">
@@ -200,6 +207,7 @@
 
 <script src="data.js"></script>
 <script src="world.js"></script>
+<div id="tour" hidden><div id="tourShade"></div><div id="tourRings"></div><div id="tourCard"><div id="tourText"></div><div class="row"><span id="tourCount"></span><button id="tourSkip">Skip</button><button id="tourBack">Back</button><button id="tourNext">Next</button></div></div></div>
 <script>
 // Key order is also the order of domains around the web.
 const COLORS = {
@@ -1041,6 +1049,98 @@ setYear(START, 0);
 setMode('web');
 setDetails(true);
 showPanel(root);
+
+const TOUR = [
+  { el: '#stage', before: () => { setMode('web'); tourUnpin(); }, text: 'These are milestones of human progress. Each domain branches into groups and milestones: click a group to open it, click a milestone for its details.' },
+  { el: '#world .sel, #panel', before: tourPin, wait: 500, text: 'Clicking a milestone pins its details here. Dashed lines show what it built on, led to, or explains. Click empty space or press Esc to unpin.' },
+  { el: '#hint', text: 'Drag to pan, scroll to zoom, and shift+scroll to rotate the web.' },
+  { el: '#vMap', before: () => setMode('map'), text: 'Map shows where each milestone happened, as an alternative to the Web view.' },
+  { el: '#yearBox, #sliderWrap', before: () => setMode('web'), text: 'Timeline, where the bars show how many milestones each stretch holds.' },
+  { el: '#timeBtns', text: 'Step or play through time, or search for a milestone. Narrate reads it aloud, and Reverse runs from today backward. Replay this tour anytime with Tour.' },
+];
+let tourAt = -1, tourSaved = null;
+function tourPin() {
+  const links = m => linked(m).filter(x => reached(x.year)).length;
+  const best = list => list.reduce((a, m) => links(m) >= links(a) ? m : a, list[0]);
+  const pool = milestones.filter(m => reached(m.year) && links(m));
+  const drawn = best(pool.filter(m => els.has(m.id)));
+  drawn ? select(drawn, true) : select(best(pool));
+}
+function tourUnpin() {
+  selected = null;
+  showLinks = false;
+  $('panel').classList.remove('pinned');
+  render();
+}
+function tourStart() {
+  stop();
+  audio.pause();
+  tourSaved = { cur, curS, mode, stepFrom, manual: new Map(manual), allowed: new Set(allowed), selected, showLinks, narrTarget, pinned: $('panel').classList.contains('pinned'), shows: $('panel').dataset.shows };
+  localStorage.tourSeen = 1;
+  stepFrom = null;
+  setYear(1900, toSlider(1900), true);
+  $('tour').hidden = false;
+  tourAt = -1;
+  tourGo(1);
+}
+function tourEnd() {
+  $('tour').hidden = true;
+  tourAt = -1;
+  ({ stepFrom, selected, showLinks, narrTarget } = tourSaved);
+  manual.clear();
+  tourSaved.manual.forEach((v, k) => manual.set(k, v));
+  allowed.clear();
+  tourSaved.allowed.forEach(d => allowed.add(d));
+  domains.forEach(d => { $(`dom_${d.id}`).checked = allowed.has(d.id); });
+  $('panel').classList.toggle('pinned', tourSaved.pinned);
+  if (byId.has(tourSaved.shows)) showPanel(byId.get(tourSaved.shows));
+  setYear(tourSaved.cur, tourSaved.curS, true);
+  setMode(tourSaved.mode);
+}
+function tourGo(d) {
+  const i = tourAt + d;
+  if (i < 0) return;
+  if (i >= TOUR.length) return tourEnd();
+  tourAt = i;
+  TOUR[i].before?.();
+  setTimeout(() => requestAnimationFrame(() => tourPlace(d)), TOUR[i].wait || 0);
+}
+function tourPlace(d) {
+  if (tourAt < 0) return;
+  const s = TOUR[tourAt], pad = 6, gap = 12;
+  const rs = s.el.split(',').map(q => document.querySelector(q)?.getBoundingClientRect())
+    .filter(r => r?.width && r.height).map(r => [r.left - pad, r.top - pad, r.right + pad, r.bottom + pad]);
+  if (!rs.length) return d && tourGo(d);
+  $('tourShade').style.clipPath = `path(evenodd, 'M0 0H${innerWidth}V${innerHeight}H0Z${rs.map(([a, b, c, e]) => `M${a} ${b}H${c}V${e}H${a}Z`).join('')}')`;
+  $('tourRings').replaceChildren(...rs.map(([a, b, c, e]) => {
+    const ring = document.createElement('div');
+    ring.className = 'tourRing';
+    Object.assign(ring.style, { left: `${a}px`, top: `${b}px`, width: `${c - a}px`, height: `${e - b}px` });
+    return ring;
+  }));
+  const [x0, y0, x1, y1] = rs[0];
+  $('tourText').textContent = s.text;
+  $('tourCount').textContent = `${tourAt + 1} / ${TOUR.length}`;
+  $('tourBack').disabled = tourAt === 0;
+  $('tourNext').textContent = tourAt === TOUR.length - 1 ? 'Done' : 'Next';
+  const card = $('tourCard'), w = card.offsetWidth, h = card.offsetHeight;
+  const inside = y1 - y0 > innerHeight / 2, below = !inside && innerHeight - y1 >= h + gap, above = !inside && !below && y0 >= h + gap;
+  card.style.top = `${below ? y1 + gap : above ? y0 - h - gap : y1 - h - gap}px`;
+  card.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, inside ? x0 + gap : (x0 + x1 - w) / 2))}px`;
+  $('tourNext').focus();
+}
+$('tourBtn').onclick = tourStart;
+$('tourNext').onclick = () => tourGo(1);
+$('tourBack').onclick = () => tourGo(-1);
+$('tourSkip').onclick = tourEnd;
+addEventListener('resize', () => tourAt >= 0 && tourPlace(0));
+addEventListener('keydown', e => {
+  if (tourAt < 0) return;
+  e.stopPropagation();
+  const act = { Escape: tourEnd, ArrowRight: () => tourGo(1), Enter: () => tourGo(1), ArrowLeft: () => tourGo(-1) }[e.key];
+  if (act) { e.preventDefault(); act(); }
+}, true);
+if (!localStorage.tourSeen) tourStart();
 </script>
 </body>
 </html>
